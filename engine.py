@@ -1,4 +1,3 @@
-
 import numpy as np
 import pandas as pd
 
@@ -66,7 +65,6 @@ def normalize_prices(prices):
     prices = prices.sort_index()
 
     for col in prices.columns:
-
         prices[col] = pd.to_numeric(
             prices[col],
             errors="coerce"
@@ -135,8 +133,7 @@ def align_external_features(
     ].copy()
 
     # Align prices to EGX sessions first.
-    # Forward fill only uses the latest available
-    # observation, never a future observation.
+    # Forward fill only uses the latest available observation.
     aligned_prices = external_prices.reindex(
         egx_index,
         method="ffill"
@@ -242,7 +239,6 @@ def prepare_features(
     )
 
     for col in external_features.columns:
-
         features[col] = external_features[col]
 
     # --------------------------------------
@@ -297,7 +293,6 @@ def prepare_features(
     ]
 
     if empty_columns:
-
         dataset = dataset.drop(
             columns=empty_columns
         )
@@ -381,7 +376,6 @@ def walk_forward_test(
 ):
 
     if dataset is None or dataset.empty:
-
         return pd.DataFrame(), {}
 
     data = dataset.copy().sort_index()
@@ -456,29 +450,21 @@ def walk_forward_test(
             )
 
             predictions.append(prediction)
-
             actual.append(y_test)
-
             probabilities.append(probability)
-
             dates.append(data.index[i])
 
         except Exception:
-
             continue
 
     if not actual:
-
         return pd.DataFrame(), {}
 
     results = pd.DataFrame({
 
         "Date": dates,
-
         "Actual": actual,
-
         "Prediction": predictions,
-
         "Probability_Up": probabilities,
 
     })
@@ -568,27 +554,21 @@ def latest_signal(
         )
 
     except Exception:
-
         return None
 
     if probability >= 0.55:
-
         signal = "إيجابي"
 
     elif probability <= 0.45:
-
         signal = "سلبي"
 
     else:
-
         signal = "محايد"
 
     return {
 
         "probability_up": probability,
-
         "probability_down": 1.0 - probability,
-
         "signal": signal,
 
     }
@@ -600,20 +580,46 @@ def latest_signal(
 
 def calculate_correlations(
     prices,
-    target_name="EGX30"
+    target_name="EGX30",
+    return_samples=False
 ):
+    """
+    حساب ارتباط Pearson بين عوائد EGX30 وتغيرات الأسواق الخارجية.
+
+    الوضع الافتراضي:
+        يرجع DataFrame الارتباطات فقط، للتوافق مع الاستدعاءات القديمة.
+
+    عند return_samples=True:
+        يرجع:
+        (correlations, sample_counts)
+
+    sample_counts يحتوي على عدد أزواج المشاهدات الفعلية
+    المستخدمة في حساب كل ارتباط.
+    """
 
     prices = normalize_prices(prices)
 
     if target_name not in prices.columns:
-        return pd.DataFrame()
+
+        empty = pd.DataFrame()
+
+        if return_samples:
+            return empty, empty.copy()
+
+        return empty
 
     prices = prices.dropna(
         subset=[target_name]
     )
 
     if len(prices) < 30:
-        return pd.DataFrame()
+
+        empty = pd.DataFrame()
+
+        if return_samples:
+            return empty, empty.copy()
+
+        return empty
 
     egx = prices[target_name]
 
@@ -628,7 +634,13 @@ def calculate_correlations(
     )
 
     if external_features.empty:
-        return pd.DataFrame()
+
+        empty = pd.DataFrame()
+
+        if return_samples:
+            return empty, empty.copy()
+
+        return empty
 
     correlations = {}
     sample_counts = {}
@@ -651,6 +663,7 @@ def calculate_correlations(
                 axis=1
             )
 
+            # Use the latest requested number of EGX sessions
             pair = pair.tail(window).dropna()
 
             count = len(pair)
@@ -665,7 +678,6 @@ def calculate_correlations(
             if count < minimum:
 
                 correlations[window][col] = np.nan
-
                 continue
 
             if (
@@ -674,7 +686,6 @@ def calculate_correlations(
             ):
 
                 correlations[window][col] = np.nan
-
                 continue
 
             value = pair["EGX"].corr(
@@ -684,18 +695,26 @@ def calculate_correlations(
 
             correlations[window][col] = value
 
-    result = pd.DataFrame(
+    correlation_result = pd.DataFrame(
         correlations
     )
 
-    result = result.replace(
+    correlation_result = correlation_result.replace(
         [np.inf, -np.inf],
         np.nan
     )
 
-    # Keep sample counts for Streamlit display
-    result.attrs["sample_counts"] = pd.DataFrame(
+    sample_result = pd.DataFrame(
         sample_counts
     )
 
-    return result
+    sample_result = sample_result.fillna(0).astype(int)
+
+    # Keep backward compatibility with old callers.
+    correlation_result.attrs["sample_counts"] = sample_result
+
+    if return_samples:
+
+        return correlation_result, sample_result
+
+    return correlation_result
