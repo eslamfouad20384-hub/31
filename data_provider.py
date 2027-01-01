@@ -1,6 +1,7 @@
 
 import pandas as pd
 import yfinance as yf
+import time
 
 SYMBOLS = {
     "EGX30": "^CASE30",
@@ -18,43 +19,45 @@ SYMBOLS = {
 }
 
 
+def download_one(symbol, period):
+    last_error = None
+
+    for attempt in range(3):
+        try:
+            data = yf.Ticker(symbol).history(
+                period=period,
+                interval="1d",
+                auto_adjust=False,
+                actions=False,
+                timeout=30,
+            )
+
+            if data is not None and not data.empty:
+                close = data["Close"].copy()
+                close = pd.to_numeric(close, errors="coerce")
+                close = close.dropna()
+
+                if len(close) > 1:
+                    return close
+
+            last_error = "المصدر أعاد بيانات فارغة أو صفاً واحداً"
+
+        except Exception as e:
+            last_error = str(e)
+
+        time.sleep(1)
+
+    raise RuntimeError(last_error)
+
+
 def download_market_data(period="5y"):
     frames = {}
     errors = {}
 
     for name, symbol in SYMBOLS.items():
         try:
-            data = yf.download(
-                symbol,
-                period=period,
-                interval="1d",
-                auto_adjust=True,
-                progress=False,
-                threads=False,
-                multi_level_index=False,
-                timeout=20,
-            )
-
-            if data is None or data.empty:
-                errors[name] = f"لا توجد بيانات للرمز {symbol}"
-                continue
-
-            if isinstance(data.columns, pd.MultiIndex):
-                close = data["Close"].iloc[:, 0]
-            else:
-                if "Close" not in data.columns:
-                    errors[name] = "عمود Close غير موجود"
-                    continue
-                close = data["Close"]
-
-            close = pd.to_numeric(close, errors="coerce")
-            close = close.dropna()
-
-            if close.empty:
-                errors[name] = "كل الأسعار فارغة"
-                continue
-
-            frames[name] = close.rename(name)
+            series = download_one(symbol, period)
+            frames[name] = series.rename(name)
 
         except Exception as e:
             errors[name] = str(e)
