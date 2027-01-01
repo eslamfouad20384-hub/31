@@ -36,7 +36,9 @@ def normalize_prices(prices):
         raise ValueError("جدول الأسعار غير موجود.")
 
     if not isinstance(prices, pd.DataFrame):
-        raise ValueError("بيانات الأسعار يجب أن تكون DataFrame.")
+        raise ValueError(
+            "بيانات الأسعار يجب أن تكون DataFrame."
+        )
 
     if prices.empty:
         raise ValueError("جدول الأسعار فارغ.")
@@ -93,7 +95,6 @@ def calculate_external_changes(prices):
         if col in EXTERNAL_YIELD_COLUMNS:
 
             # US 10Y: absolute yield change
-            # وليس نسبة مئوية
             changes[col] = prices[col].diff()
 
         else:
@@ -129,39 +130,53 @@ def align_external_features(
     if not external_columns:
         return pd.DataFrame(index=egx_index)
 
-    external_prices = prices[external_columns].copy()
+    external_prices = prices[
+        external_columns
+    ].copy()
 
-    # Calculate changes on original market dates first
-    external_changes = calculate_external_changes(
-        external_prices
-    )
-
-    # Align each external market to EGX dates.
-    # Forward fill uses the last available observation,
-    # never a future observation.
-    aligned = external_changes.reindex(
+    # Align prices to EGX sessions first.
+    # Forward fill only uses the latest available
+    # observation, never a future observation.
+    aligned_prices = external_prices.reindex(
         egx_index,
         method="ffill"
     )
 
-    # Conservative timing:
-    # Use the previous EGX session's available
-    # external-market change.
-    aligned = aligned.shift(1)
+    changes = pd.DataFrame(
+        index=egx_index
+    )
 
-    aligned = aligned.replace(
+    for col in aligned_prices.columns:
+
+        if col in EXTERNAL_YIELD_COLUMNS:
+
+            changes[col] = aligned_prices[col].diff()
+
+        else:
+
+            changes[col] = aligned_prices[col].pct_change(
+                fill_method=None
+            )
+
+    # Conservative one-EGX-session lag
+    changes = changes.shift(1)
+
+    changes = changes.replace(
         [np.inf, -np.inf],
         np.nan
     )
 
-    return aligned
+    return changes
 
 
 # ==========================================
 # PREPARE FEATURES
 # ==========================================
 
-def prepare_features(prices, target_name="EGX30"):
+def prepare_features(
+    prices,
+    target_name="EGX30"
+):
 
     prices = normalize_prices(prices)
 
@@ -217,7 +232,7 @@ def prepare_features(prices, target_name="EGX30"):
     )
 
     # --------------------------------------
-    # EXTERNAL MARKET FEATURES
+    # EXTERNAL FEATURES
     # --------------------------------------
 
     external_features = align_external_features(
@@ -265,7 +280,6 @@ def prepare_features(prices, target_name="EGX30"):
         "EGX_Volatility_20D",
     ]
 
-    # EGX technical features must be available
     dataset = dataset.dropna(
         subset=egx_feature_columns,
         how="any"
@@ -283,11 +297,13 @@ def prepare_features(prices, target_name="EGX30"):
     ]
 
     if empty_columns:
+
         dataset = dataset.drop(
             columns=empty_columns
         )
 
     if dataset.empty:
+
         raise ValueError(
             "لم يتم إنشاء بيانات صالحة للنموذج."
         )
@@ -302,6 +318,7 @@ def prepare_features(prices, target_name="EGX30"):
 def build_model():
 
     return Pipeline([
+
         (
             "imputer",
             SimpleImputer(
@@ -322,28 +339,31 @@ def build_model():
                 random_state=42
             )
         ),
+
     ])
 
 
 # ==========================================
-# FEATURE SELECTION FOR TRAINING
+# FEATURE SELECTION
 # ==========================================
 
-def get_usable_features(train, dataset):
+def get_usable_features(
+    train,
+    dataset
+):
 
     feature_columns = [
         col for col in dataset.columns
         if col != "Target"
     ]
 
-    # Remove columns that are completely missing
-    # in the current training window.
     usable = [
         col for col in feature_columns
         if train[col].notna().any()
     ]
 
     if not usable:
+
         raise ValueError(
             "لا توجد مؤشرات صالحة للتدريب."
         )
@@ -355,19 +375,25 @@ def get_usable_features(train, dataset):
 # WALK FORWARD TEST
 # ==========================================
 
-def walk_forward_test(dataset, min_train=120):
+def walk_forward_test(
+    dataset,
+    min_train=120
+):
 
     if dataset is None or dataset.empty:
+
         return pd.DataFrame(), {}
 
     data = dataset.copy().sort_index()
 
     if "Target" not in data.columns:
+
         raise ValueError(
             "عمود Target غير موجود."
         )
 
     if min_train < 30:
+
         raise ValueError(
             "عدد جلسات التدريب يجب ألا يقل عن 30."
         )
@@ -377,13 +403,11 @@ def walk_forward_test(dataset, min_train=120):
     probabilities = []
     dates = []
 
-    # Each test row is predicted using only
-    # previous EGX sessions and known labels.
     for i in range(int(min_train), len(data)):
 
         current_target = data["Target"].iloc[i]
 
-        # Do not test unknown future outcomes
+        # Do not test unknown outcomes
         if pd.isna(current_target):
             continue
 
@@ -408,7 +432,9 @@ def walk_forward_test(dataset, min_train=120):
 
             X_train = train[feature_cols]
 
-            X_test = data[feature_cols].iloc[[i]]
+            X_test = data[
+                feature_cols
+            ].iloc[[i]]
 
             y_test = int(current_target)
 
@@ -420,7 +446,9 @@ def walk_forward_test(dataset, min_train=120):
             )
 
             probability = float(
-                model.predict_proba(X_test)[0, 1]
+                model.predict_proba(
+                    X_test
+                )[0, 1]
             )
 
             prediction = int(
@@ -436,11 +464,11 @@ def walk_forward_test(dataset, min_train=120):
             dates.append(data.index[i])
 
         except Exception:
-            # Skip an invalid test window rather than
-            # stopping the complete historical test.
+
             continue
 
     if not actual:
+
         return pd.DataFrame(), {}
 
     results = pd.DataFrame({
@@ -483,7 +511,10 @@ def walk_forward_test(dataset, min_train=120):
 # LATEST SIGNAL
 # ==========================================
 
-def latest_signal(dataset, min_train=120):
+def latest_signal(
+    dataset,
+    min_train=120
+):
 
     if dataset is None or dataset.empty:
         return None
@@ -496,10 +527,10 @@ def latest_signal(dataset, min_train=120):
     if len(data) < 2:
         return None
 
-    # Last available EGX session is the prediction row
+    # Last row is prediction row
     latest = data.iloc[[-1]]
 
-    # Only previous rows with known outcomes enter training
+    # Previous rows with known outcomes only
     train = data.iloc[:-1].dropna(
         subset=["Target"]
     )
@@ -531,19 +562,25 @@ def latest_signal(dataset, min_train=120):
         )
 
         probability = float(
-            model.predict_proba(X_latest)[0, 1]
+            model.predict_proba(
+                X_latest
+            )[0, 1]
         )
 
     except Exception:
+
         return None
 
     if probability >= 0.55:
+
         signal = "إيجابي"
 
     elif probability <= 0.45:
+
         signal = "سلبي"
 
     else:
+
         signal = "محايد"
 
     return {
@@ -571,77 +608,94 @@ def calculate_correlations(
     if target_name not in prices.columns:
         return pd.DataFrame()
 
-    egx = prices[target_name].dropna()
+    prices = prices.dropna(
+        subset=[target_name]
+    )
 
-    if len(egx) < 2:
+    if len(prices) < 30:
         return pd.DataFrame()
+
+    egx = prices[target_name]
 
     egx_returns = egx.pct_change(
         fill_method=None
     )
 
-    external_columns = [
-        col for col in prices.columns
-        if col != target_name
-    ]
+    external_features = align_external_features(
+        prices,
+        egx.index,
+        target_name
+    )
 
-    if not external_columns:
+    if external_features.empty:
         return pd.DataFrame()
 
-    external_prices = prices[external_columns]
-
-    external_changes = calculate_external_changes(
-        external_prices
-    )
-
-    # Align external changes with EGX sessions
-    aligned_external = external_changes.reindex(
-        egx.index,
-        method="ffill"
-    )
-
-    # Conservative one-EGX-session lag
-    aligned_external = aligned_external.shift(1)
-
-    output = {}
+    correlations = {}
+    sample_counts = {}
 
     for window in CORRELATION_WINDOWS:
 
-        correlations = {}
+        correlations[window] = {}
+        sample_counts[window] = {}
 
-        for col in aligned_external.columns:
+        for col in external_features.columns:
 
             pair = pd.concat(
                 [
                     egx_returns.rename("EGX"),
-                    aligned_external[col].rename("External")
+
+                    external_features[col].rename(
+                        "External"
+                    )
                 ],
                 axis=1
-            ).dropna()
+            )
 
-            if len(pair) < window:
+            pair = pair.tail(window).dropna()
 
-                correlations[col] = np.nan
+            count = len(pair)
 
-            else:
+            sample_counts[window][col] = count
 
-                correlations[col] = (
-                    pair["EGX"]
-                    .tail(window)
-                    .corr(
-                        pair["External"].tail(window)
-                    )
-                )
+            minimum = max(
+                10,
+                int(np.ceil(window * 0.60))
+            )
 
-        output[window] = pd.Series(
-            correlations
-        )
+            if count < minimum:
 
-    result = pd.DataFrame(output)
+                correlations[window][col] = np.nan
+
+                continue
+
+            if (
+                pair["EGX"].nunique() < 2
+                or pair["External"].nunique() < 2
+            ):
+
+                correlations[window][col] = np.nan
+
+                continue
+
+            value = pair["EGX"].corr(
+                pair["External"],
+                method="pearson"
+            )
+
+            correlations[window][col] = value
+
+    result = pd.DataFrame(
+        correlations
+    )
 
     result = result.replace(
         [np.inf, -np.inf],
         np.nan
+    )
+
+    # Keep sample counts for Streamlit display
+    result.attrs["sample_counts"] = pd.DataFrame(
+        sample_counts
     )
 
     return result
