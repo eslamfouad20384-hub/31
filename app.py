@@ -44,8 +44,10 @@ def read_investing_csv(uploaded_file):
 
     try:
         df = pd.read_csv(uploaded_file)
+
     except Exception:
         uploaded_file.seek(0)
+
         df = pd.read_csv(
             uploaded_file,
             encoding="latin1"
@@ -56,7 +58,6 @@ def read_investing_csv(uploaded_file):
 
     original_columns = list(df.columns)
 
-    # تنظيف أسماء الأعمدة
     normalized = {
         str(col).strip().lower().replace("\ufeff", ""): col
         for col in df.columns
@@ -83,20 +84,22 @@ def read_investing_csv(uploaded_file):
     price_col = None
 
     for candidate in date_candidates:
+
         if candidate in normalized:
             date_col = normalized[candidate]
             break
 
     for candidate in price_candidates:
+
         if candidate in normalized:
             price_col = normalized[candidate]
             break
 
-    # أحياناً يكون التاريخ أول عمود بدون اسم
     if date_col is None:
         date_col = df.columns[0]
 
     if price_col is None:
+
         raise ValueError(
             "لم يتم العثور على عمود السعر.\n"
             f"الأعمدة الموجودة: {original_columns}"
@@ -120,7 +123,6 @@ def read_investing_csv(uploaded_file):
         dayfirst=False
     )
 
-    # محاولة ثانية للتنسيق يوم/شهر/سنة
     missing_dates = parsed_dates.isna()
 
     if missing_dates.any():
@@ -194,16 +196,19 @@ def read_investing_csv(uploaded_file):
 def normalize_global_data(global_prices):
 
     if global_prices is None:
+
         raise ValueError(
             "مصدر البيانات العالمية لم يرجع أي بيانات."
         )
 
     if not isinstance(global_prices, pd.DataFrame):
+
         raise ValueError(
             "صيغة بيانات الأسواق العالمية غير صحيحة."
         )
 
     if global_prices.empty:
+
         raise ValueError(
             "بيانات الأسواق العالمية فارغة."
         )
@@ -215,7 +220,6 @@ def normalize_global_data(global_prices):
         errors="coerce"
     )
 
-    # إزالة المنطقة الزمنية
     if prices.index.tz is not None:
 
         prices.index = (
@@ -293,6 +297,7 @@ def merge_market_data(egx30, global_prices):
     ].sort_index()
 
     if egx.empty:
+
         raise ValueError(
             "لم يتم العثور على جلسات EGX30 صالحة بعد تنظيف البيانات."
         )
@@ -301,7 +306,6 @@ def merge_market_data(egx30, global_prices):
         global_prices
     )
 
-    # دمج خارجي للاحتفاظ بكل التواريخ
     prices = pd.concat(
         [
             global_clean,
@@ -318,7 +322,6 @@ def merge_market_data(egx30, global_prices):
         np.nan
     )
 
-    # الاحتفاظ بجلسات EGX30 فقط
     prices = prices.dropna(
         subset=["EGX30"]
     )
@@ -328,6 +331,44 @@ def merge_market_data(egx30, global_prices):
     ]
 
     return prices, egx, global_clean
+
+
+# ==========================================
+# CORRELATION DISPLAY HELPERS
+# ==========================================
+
+def get_correlation_sample_counts(correlations):
+
+    if correlations is None or correlations.empty:
+        return pd.DataFrame()
+
+    sample_counts = correlations.attrs.get(
+        "sample_counts",
+        None
+    )
+
+    if isinstance(sample_counts, pd.DataFrame):
+        return sample_counts
+
+    return pd.DataFrame()
+
+
+def format_correlation_table(correlations):
+
+    if correlations is None or correlations.empty:
+        return pd.DataFrame()
+
+    display_data = correlations.copy()
+
+    display_data = display_data.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    return display_data.style.format(
+        "{:.3f}",
+        na_rep="بيانات غير كافية"
+    )
 
 
 # ==========================================
@@ -446,7 +487,6 @@ if run_button:
             prices["EGX30"].notna().sum()
         )
 
-        # تقرير تشخيص البيانات
         st.subheader("تقرير دمج البيانات")
 
         d1, d2, d3, d4 = st.columns(4)
@@ -506,6 +546,7 @@ if run_button:
         with st.spinner("فحص جودة البيانات..."):
 
             quality = pd.DataFrame({
+
                 "عدد الأسعار": prices.notna().sum(),
 
                 "نسبة التغطية %": (
@@ -591,9 +632,23 @@ if run_button:
         # STEP 8: CORRELATIONS
         # ----------------------------------
 
-        correlations = calculate_correlations(
-            prices,
-            target_name="EGX30"
+        with st.spinner(
+            "حساب ارتباط الأسواق العالمية..."
+        ):
+
+            correlations = calculate_correlations(
+                prices,
+                target_name="EGX30"
+            )
+
+        # ----------------------------------
+        # STEP 9: CORRELATION SAMPLE COUNTS
+        # ----------------------------------
+
+        correlation_samples = (
+            get_correlation_sample_counts(
+                correlations
+            )
         )
 
         # ----------------------------------
@@ -615,6 +670,8 @@ if run_button:
             "signal": signal,
 
             "correlations": correlations,
+
+            "correlation_samples": correlation_samples,
 
             "download_errors": download_errors,
 
@@ -666,6 +723,11 @@ if data is not None:
 
     correlations = data["correlations"]
 
+    correlation_samples = data.get(
+        "correlation_samples",
+        pd.DataFrame()
+    )
+
     download_errors = data["download_errors"]
 
     st.success(
@@ -686,7 +748,7 @@ if data is not None:
     ])
 
     # ======================================
-    # TAB 1
+    # TAB 1: CURRENT SIGNAL
     # ======================================
 
     with tab1:
@@ -744,8 +806,13 @@ if data is not None:
             prices.index.max().date()
         )
 
+        st.info(
+            "الاحتمالات ناتجة عن نموذج إحصائي تاريخي، "
+            "ولا تمثل ضماناً لاتجاه الجلسة القادمة."
+        )
+
     # ======================================
-    # TAB 2
+    # TAB 2: WALK FORWARD TEST
     # ======================================
 
     with tab2:
@@ -754,7 +821,11 @@ if data is not None:
             "اختبار Walk Forward"
         )
 
-        if metrics is None or results is None or results.empty:
+        if (
+            metrics is None
+            or results is None
+            or results.empty
+        ):
 
             st.warning(
                 "لا توجد نتائج اختبار كافية."
@@ -802,14 +873,24 @@ if data is not None:
                 mime="text/csv"
             )
 
+            st.caption(
+                "Accuracy وBalanced Accuracy لقياس التصنيف، "
+                "وBrier Score لقياس جودة الاحتمالات. "
+                "كلما انخفض Brier Score كان أفضل."
+            )
+
     # ======================================
-    # TAB 3
+    # TAB 3: CORRELATIONS
     # ======================================
 
     with tab3:
 
         st.subheader(
             "ارتباط الأسواق العالمية بـ EGX30"
+        )
+
+        st.caption(
+            "الفترات المستخدمة: 20 و60 و120 جلسة EGX."
         )
 
         if correlations is None or correlations.empty:
@@ -820,29 +901,115 @@ if data is not None:
 
         else:
 
+            # ----------------------------------
+            # CORRELATION TABLE
+            # ----------------------------------
+
+            st.markdown(
+                "**معاملات الارتباط**"
+            )
+
             st.dataframe(
-                correlations.style.format("{:.3f}"),
+                format_correlation_table(
+                    correlations
+                ),
                 use_container_width=True
+            )
+
+            # ----------------------------------
+            # SAMPLE COUNTS
+            # ----------------------------------
+
+            st.markdown(
+                "**عدد المشاهدات المستخدمة في كل ارتباط**"
+            )
+
+            if (
+                correlation_samples is not None
+                and not correlation_samples.empty
+            ):
+
+                st.dataframe(
+                    correlation_samples,
+                    use_container_width=True
+                )
+
+            else:
+
+                st.warning(
+                    "عدد المشاهدات غير متاح. "
+                    "تأكد أن engine.py يحتوي على "
+                    "result.attrs['sample_counts']."
+                )
+
+            # ----------------------------------
+            # CORRELATION INTERPRETATION
+            # ----------------------------------
+
+            st.markdown(
+                "**قراءة معامل الارتباط**"
+            )
+
+            st.write(
+                "القيمة الموجبة تعني تحركاً في نفس الاتجاه إحصائياً، "
+                "والقيمة السالبة تعني تحركاً في اتجاهين متعاكسين."
+            )
+
+            st.write(
+                "القيمة القريبة من الصفر تعني ضعف العلاقة الخطية "
+                "في العينة المستخدمة."
+            )
+
+            st.write(
+                "القيمة غير المتاحة تعني عدم استيفاء الحد الأدنى "
+                "لعدد المشاهدات أو عدم وجود تباين كافٍ."
+            )
+
+            # ----------------------------------
+            # 60 SESSION CHART
+            # ----------------------------------
+
+            st.divider()
+
+            st.markdown(
+                "**رسم الارتباط خلال 60 جلسة**"
             )
 
             if 60 in correlations.columns:
 
                 chart_data = (
-                    correlations[60].dropna()
+                    correlations[60]
+                    .dropna()
+                    .sort_values()
                 )
 
                 if not chart_data.empty:
 
+                    chart_df = pd.DataFrame({
+
+                        "المؤشر": chart_data.index,
+
+                        "معامل الارتباط": chart_data.values,
+
+                    })
+
                     fig = px.bar(
-                        x=chart_data.index,
-                        y=chart_data.values,
+                        chart_df,
 
-                        labels={
-                            "x": "المؤشر",
-                            "y": "معامل الارتباط"
-                        },
+                        x="المؤشر",
 
-                        title="الارتباط خلال 60 جلسة"
+                        y="معامل الارتباط",
+
+                        title="الارتباط بين EGX30 والأسواق العالمية - 60 جلسة",
+
+                        range_y=[-1, 1],
+
+                    )
+
+                    fig.add_hline(
+                        y=0,
+                        line_dash="dash",
+                        annotation_text="صفر"
                     )
 
                     st.plotly_chart(
@@ -850,12 +1017,39 @@ if data is not None:
                         use_container_width=True
                     )
 
+                else:
+
+                    st.warning(
+                        "لا توجد معاملات ارتباط صالحة للرسم خلال 60 جلسة."
+                    )
+
+            else:
+
+                st.warning(
+                    "عمود 60 جلسة غير موجود في نتائج الارتباط."
+                )
+
+            # ----------------------------------
+            # DOWNLOAD CORRELATIONS
+            # ----------------------------------
+
+            st.download_button(
+                "تحميل جدول الارتباطات CSV",
+
+                correlations.to_csv().encode("utf-8-sig"),
+
+                file_name="egx_global_correlations.csv",
+
+                mime="text/csv"
+            )
+
         st.info(
-            "الارتباط لا يثبت السببية، وقد يتغير بمرور الوقت."
+            "الارتباط لا يثبت السببية، وقد يتغير بمرور الوقت. "
+            "كما أن محاذاة التواريخ لا تعني تطابق توقيت إغلاق الأسواق."
         )
 
     # ======================================
-    # TAB 4
+    # TAB 4: DATA QUALITY
     # ======================================
 
     with tab4:
@@ -869,6 +1063,8 @@ if data is not None:
             use_container_width=True
         )
 
+        st.divider()
+
         st.write(
             "عدد أهداف الجلسة التالية المعروفة:",
             int(dataset["Target"].notna().sum())
@@ -877,6 +1073,16 @@ if data is not None:
         st.write(
             "عدد صفوف التوقع بدون نتيجة مستقبلية:",
             int(dataset["Target"].isna().sum())
+        )
+
+        st.write(
+            "عدد جلسات EGX30:",
+            data["egx_rows"]
+        )
+
+        st.write(
+            "عدد صفوف الأسواق العالمية:",
+            data["global_rows"]
         )
 
         st.subheader(
@@ -897,8 +1103,24 @@ if data is not None:
                 "تم تحميل كل المؤشرات العالمية المطلوبة."
             )
 
+        st.subheader(
+            "تغطية المؤشرات"
+        )
+
+        coverage = quality[
+            ["عدد الأسعار", "نسبة التغطية %"]
+        ].copy()
+
+        st.dataframe(
+            coverage.sort_values(
+                "نسبة التغطية %",
+                ascending=True
+            ),
+            use_container_width=True
+        )
+
     # ======================================
-    # TAB 5
+    # TAB 5: HISTORICAL PRICES
     # ======================================
 
     with tab5:
@@ -934,6 +1156,12 @@ if data is not None:
             st.plotly_chart(
                 fig,
                 use_container_width=True
+            )
+
+        else:
+
+            st.info(
+                "اختار مؤشر واحد على الأقل لعرض الرسم."
             )
 
         st.dataframe(
@@ -973,6 +1201,11 @@ else:
     - Ethereum: Yahoo Finance
     - US 10Y Yield: Yahoo Finance
     """)
+
+
+# ==========================================
+# FOOTER
+# ==========================================
 
 st.divider()
 
