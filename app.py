@@ -1,10 +1,10 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
 
 from data_provider import download_market_data
+
 from engine import (
     prepare_features,
     walk_forward_test,
@@ -337,22 +337,6 @@ def merge_market_data(egx30, global_prices):
 # CORRELATION DISPLAY HELPERS
 # ==========================================
 
-def get_correlation_sample_counts(correlations):
-
-    if correlations is None or correlations.empty:
-        return pd.DataFrame()
-
-    sample_counts = correlations.attrs.get(
-        "sample_counts",
-        None
-    )
-
-    if isinstance(sample_counts, pd.DataFrame):
-        return sample_counts
-
-    return pd.DataFrame()
-
-
 def format_correlation_table(correlations):
 
     if correlations is None or correlations.empty:
@@ -636,20 +620,13 @@ if run_button:
             "حساب ارتباط الأسواق العالمية..."
         ):
 
-            correlations = calculate_correlations(
-                prices,
-                target_name="EGX30"
+            correlations, correlation_samples = (
+                calculate_correlations(
+                    prices,
+                    target_name="EGX30",
+                    return_samples=True
+                )
             )
-
-        # ----------------------------------
-        # STEP 9: CORRELATION SAMPLE COUNTS
-        # ----------------------------------
-
-        correlation_samples = (
-            get_correlation_sample_counts(
-                correlations
-            )
-        )
 
         # ----------------------------------
         # SAVE RESULTS
@@ -934,12 +911,25 @@ if data is not None:
                     use_container_width=True
                 )
 
+                st.caption(
+                    "كل رقم يمثل عدد أزواج العوائد المتاحة فعلياً "
+                    "بعد حذف القيم الناقصة داخل النافذة المحددة."
+                )
+
+                st.download_button(
+                    "تحميل أعداد المشاهدات CSV",
+
+                    correlation_samples.to_csv().encode("utf-8-sig"),
+
+                    file_name="egx_correlation_sample_counts.csv",
+
+                    mime="text/csv"
+                )
+
             else:
 
                 st.warning(
-                    "عدد المشاهدات غير متاح. "
-                    "تأكد أن engine.py يحتوي على "
-                    "result.attrs['sample_counts']."
+                    "لم يتم إرجاع جدول أعداد المشاهدات."
                 )
 
             # ----------------------------------
