@@ -1,3 +1,4 @@
+
 import pandas as pd
 import yfinance as yf
 
@@ -19,6 +20,7 @@ SYMBOLS = {
 
 def download_market_data(period="5y"):
     frames = {}
+    errors = {}
 
     for name, symbol in SYMBOLS.items():
         try:
@@ -29,22 +31,40 @@ def download_market_data(period="5y"):
                 auto_adjust=True,
                 progress=False,
                 threads=False,
+                multi_level_index=False,
+                timeout=20,
             )
 
-            if data.empty:
+            if data is None or data.empty:
+                errors[name] = f"لا توجد بيانات للرمز {symbol}"
                 continue
 
             if isinstance(data.columns, pd.MultiIndex):
                 close = data["Close"].iloc[:, 0]
             else:
+                if "Close" not in data.columns:
+                    errors[name] = "عمود Close غير موجود"
+                    continue
                 close = data["Close"]
+
+            close = pd.to_numeric(close, errors="coerce")
+            close = close.dropna()
+
+            if close.empty:
+                errors[name] = "كل الأسعار فارغة"
+                continue
 
             frames[name] = close.rename(name)
 
-        except Exception:
-            continue
+        except Exception as e:
+            errors[name] = str(e)
 
     if not frames:
-        return pd.DataFrame()
+        return pd.DataFrame(), errors
 
-    return pd.concat(frames.values(), axis=1).sort_index()
+    prices = pd.concat(
+        frames.values(),
+        axis=1,
+    ).sort_index()
+
+    return prices, errors
