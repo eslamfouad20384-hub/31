@@ -40,16 +40,25 @@ st.warning(
 
 def read_investing_csv(uploaded_file):
 
-    df = pd.read_csv(uploaded_file)
+    uploaded_file.seek(0)
+
+    try:
+        df = pd.read_csv(uploaded_file)
+    except Exception:
+        uploaded_file.seek(0)
+        df = pd.read_csv(
+            uploaded_file,
+            encoding="latin1"
+        )
 
     if df.empty:
         raise ValueError("ملف Investing.com فارغ.")
 
-    # Normalize column names
     original_columns = list(df.columns)
 
+    # تنظيف أسماء الأعمدة
     normalized = {
-        str(col).strip().lower(): col
+        str(col).strip().lower().replace("\ufeff", ""): col
         for col in df.columns
     }
 
@@ -57,6 +66,7 @@ def read_investing_csv(uploaded_file):
         "date",
         "time",
         "التاريخ",
+        "تاريخ",
     ]
 
     price_candidates = [
@@ -66,6 +76,7 @@ def read_investing_csv(uploaded_file):
         "السعر",
         "الإغلاق",
         "اغلاق",
+        "آخر",
     ]
 
     date_col = None
@@ -81,7 +92,7 @@ def read_investing_csv(uploaded_file):
             price_col = normalized[candidate]
             break
 
-    # Sometimes the date is saved as the first unnamed column
+    # أحياناً يكون التاريخ أول عمود بدون اسم
     if date_col is None:
         date_col = df.columns[0]
 
@@ -93,24 +104,56 @@ def read_investing_csv(uploaded_file):
 
     result = pd.DataFrame()
 
-    result["Date"] = pd.to_datetime(
-        df[date_col],
-        errors="coerce",
-        dayfirst=True,
+    # ----------------------------------
+    # DATE PARSING
+    # ----------------------------------
+
+    date_text = (
+        df[date_col]
+        .astype(str)
+        .str.strip()
     )
 
-    # Remove thousands separators and non-numeric characters
+    parsed_dates = pd.to_datetime(
+        date_text,
+        errors="coerce",
+        dayfirst=False
+    )
+
+    # محاولة ثانية للتنسيق يوم/شهر/سنة
+    missing_dates = parsed_dates.isna()
+
+    if missing_dates.any():
+
+        parsed_dates.loc[missing_dates] = pd.to_datetime(
+            date_text.loc[missing_dates],
+            errors="coerce",
+            dayfirst=True
+        )
+
+    result["Date"] = parsed_dates
+
+    # ----------------------------------
+    # PRICE PARSING
+    # ----------------------------------
+
     price_text = (
         df[price_col]
         .astype(str)
+        .str.strip()
         .str.replace(",", "", regex=False)
         .str.replace(" ", "", regex=False)
+        .str.replace("%", "", regex=False)
     )
 
     result["EGX30"] = pd.to_numeric(
         price_text,
-        errors="coerce",
+        errors="coerce"
     )
+
+    # ----------------------------------
+    # CLEAN DATA
+    # ----------------------------------
 
     result = result.dropna(
         subset=["Date", "EGX30"]
@@ -120,9 +163,13 @@ def read_investing_csv(uploaded_file):
         result["EGX30"] > 0
     ]
 
+    result["Date"] = (
+        result["Date"].dt.normalize()
+    )
+
     result = result.drop_duplicates(
         subset=["Date"],
-        keep="last",
+        keep="last"
     )
 
     result = result.sort_values("Date")
@@ -130,12 +177,157 @@ def read_investing_csv(uploaded_file):
     result = result.set_index("Date")
 
     if len(result) < 30:
+
         raise ValueError(
-            f"ملف EGX30 يحتوي على {len(result)} جلسة فقط. "
+            f"ملف EGX30 يحتوي على {len(result)} جلسة فقط.\n"
+            f"الأعمدة الموجودة: {original_columns}\n"
             "مطلوب 30 جلسة على الأقل للفحص الأولي."
         )
 
     return result["EGX30"]
+
+
+# ==========================================
+# GLOBAL DATA NORMALIZATION
+# ==========================================
+
+def normalize_global_data(global_prices):
+
+    if global_prices is None:
+        raise ValueError(
+            "مصدر البيانات العالمية لم يرجع أي بيانات."
+        )
+
+    if not isinstance(global_prices, pd.DataFrame):
+        raise ValueError(
+            "صيغة بيانات الأسواق العالمية غير صحيحة."
+        )
+
+    if global_prices.empty:
+        raise ValueError(
+            "بيانات الأسواق العالمية فارغة."
+        )
+
+    prices = global_prices.copy()
+
+    prices.index = pd.to_datetime(
+        prices.index,
+        errors="coerce"
+    )
+
+    # إزالة المنطقة الزمنية
+    if prices.index.tz is not None:
+
+        prices.index = (
+            prices.index.tz_localize(None)
+        )
+
+    prices = prices[
+        ~prices.index.isna()
+    ]
+
+    prices.index = prices.index.normalize()
+
+    prices = prices[
+        ~prices.index.duplicated(keep="last")
+    ]
+
+    prices = prices.sort_index()
+
+    for col in prices.columns:
+
+        prices[col] = pd.to_numeric(
+            prices[col],
+            errors="coerce"
+        )
+
+    prices = prices.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    return prices
+
+
+# ==========================================
+# MERGE EGX30 WITH GLOBAL MARKETS
+# ==========================================
+
+def merge_market_data(egx30, global_prices):
+
+    egx = egx30.copy()
+
+    egx.index = pd.to_datetime(
+        egx.index,
+        errors="coerce"
+    )
+
+    if egx.index.tz is not None:
+
+        egx.index = (
+            egx.index.tz_localize(None)
+        )
+
+    egx = egx[
+        ~egx.index.isna()
+    ]
+
+    egx.index = egx.index.normalize()
+
+    egx = pd.to_numeric(
+        egx,
+        errors="coerce"
+    )
+
+    egx = egx.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    egx = egx[
+        egx > 0
+    ]
+
+    egx = egx[
+        ~egx.index.duplicated(keep="last")
+    ].sort_index()
+
+    if egx.empty:
+        raise ValueError(
+            "لم يتم العثور على جلسات EGX30 صالحة بعد تنظيف البيانات."
+        )
+
+    global_clean = normalize_global_data(
+        global_prices
+    )
+
+    # دمج خارجي للاحتفاظ بكل التواريخ
+    prices = pd.concat(
+        [
+            global_clean,
+            egx.rename("EGX30")
+        ],
+        axis=1,
+        join="outer"
+    )
+
+    prices = prices.sort_index()
+
+    prices = prices.replace(
+        [np.inf, -np.inf],
+        np.nan
+    )
+
+    # الاحتفاظ بجلسات EGX30 فقط
+    prices = prices.dropna(
+        subset=["EGX30"]
+    )
+
+    prices = prices[
+        ~prices.index.duplicated(keep="last")
+    ]
+
+    return prices, egx, global_clean
 
 
 # ==========================================
@@ -196,9 +388,11 @@ if run_button:
     st.session_state.analysis_error = None
 
     if investing_file is None:
+
         st.error(
             "ارفع ملف EGX30 من Investing.com أولاً."
         )
+
         st.stop()
 
     try:
@@ -216,8 +410,10 @@ if run_button:
             )
 
         if egx30.empty:
-            st.error("بيانات EGX30 غير متاحة.")
-            st.stop()
+
+            raise ValueError(
+                "بيانات EGX30 غير متاحة."
+            )
 
         # ----------------------------------
         # STEP 2: LOAD GLOBAL MARKETS
@@ -236,38 +432,71 @@ if run_button:
         # ----------------------------------
 
         with st.spinner(
-            "جاري دمج EGX30 مع الأسواق العالمية..."
+            "جاري توحيد التواريخ ودمج البيانات..."
         ):
 
-            prices = global_prices.copy()
-
-            prices["EGX30"] = egx30
-
-            prices = prices.sort_index()
-
-            prices = prices.apply(
-                pd.to_numeric,
-                errors="coerce",
+            prices, egx_clean, global_clean = (
+                merge_market_data(
+                    egx30,
+                    global_prices
+                )
             )
 
-            prices = prices.replace(
-                [np.inf, -np.inf],
-                np.nan,
-            )
+        egx_valid_after_merge = int(
+            prices["EGX30"].notna().sum()
+        )
 
-            # Keep EGX trading dates only
-            prices = prices.dropna(
-                subset=["EGX30"]
-            )
+        # تقرير تشخيص البيانات
+        st.subheader("تقرير دمج البيانات")
 
-            prices = prices[
-                ~prices.index.duplicated(keep="last")
-            ]
+        d1, d2, d3, d4 = st.columns(4)
 
-        if len(prices) < 30:
+        d1.metric(
+            "جلسات EGX30 الأصلية",
+            len(egx30)
+        )
+
+        d2.metric(
+            "جلسات EGX30 الصالحة",
+            len(egx_clean)
+        )
+
+        d3.metric(
+            "جلسات EGX30 بعد الدمج",
+            egx_valid_after_merge
+        )
+
+        d4.metric(
+            "المؤشرات العالمية",
+            len(global_clean.columns)
+        )
+
+        st.write(
+            "أول جلسة EGX30:",
+            egx_clean.index.min().date()
+        )
+
+        st.write(
+            "آخر جلسة EGX30:",
+            egx_clean.index.max().date()
+        )
+
+        st.write(
+            "أول جلسة بعد الدمج:",
+            prices.index.min().date()
+        )
+
+        st.write(
+            "آخر جلسة بعد الدمج:",
+            prices.index.max().date()
+        )
+
+        if egx_valid_after_merge < 30:
+
             raise ValueError(
                 f"عدد جلسات EGX30 بعد الدمج غير كافٍ: "
-                f"{len(prices)}"
+                f"{egx_valid_after_merge}.\n"
+                f"عدد الجلسات الأصلية: {len(egx_clean)}"
             )
 
         # ----------------------------------
@@ -278,33 +507,46 @@ if run_button:
 
             quality = pd.DataFrame({
                 "عدد الأسعار": prices.notna().sum(),
+
                 "نسبة التغطية %": (
                     prices.notna().mean() * 100
                 ).round(2),
+
                 "أول تاريخ": [
                     prices[col].first_valid_index()
                     for col in prices.columns
                 ],
+
                 "آخر تاريخ": [
                     prices[col].last_valid_index()
                     for col in prices.columns
                 ],
+
             }, index=prices.columns)
 
         # ----------------------------------
         # STEP 5: FEATURES
         # ----------------------------------
 
-        with st.spinner("تجهيز بيانات النموذج..."):
+        with st.spinner(
+            "تجهيز بيانات النموذج..."
+        ):
 
             dataset = prepare_features(
                 prices,
-                target_name="EGX30",
+                target_name="EGX30"
             )
 
-        if dataset.empty:
+        if dataset is None or dataset.empty:
+
             raise ValueError(
                 "لم يتم إنشاء بيانات كافية للنموذج."
+            )
+
+        if "Target" not in dataset.columns:
+
+            raise ValueError(
+                "عمود Target غير موجود في بيانات النموذج."
             )
 
         valid_targets = int(
@@ -312,31 +554,37 @@ if run_button:
         )
 
         if valid_targets < int(min_train):
+
             raise ValueError(
                 f"عدد النتائج التاريخية المعروفة {valid_targets}، "
-                f"بينما الحد الأدنى للتدريب {min_train}."
+                f"بينما الحد الأدنى للتدريب {min_train}.\n"
+                "ارفع ملف EGX30 بفترة تاريخية أطول أو قلل عدد جلسات التدريب."
             )
 
         # ----------------------------------
         # STEP 6: WALK FORWARD
         # ----------------------------------
 
-        with st.spinner("تنفيذ الاختبار التاريخي..."):
+        with st.spinner(
+            "تنفيذ الاختبار التاريخي..."
+        ):
 
             results, metrics = walk_forward_test(
                 dataset,
-                min_train=int(min_train),
+                min_train=int(min_train)
             )
 
         # ----------------------------------
         # STEP 7: LATEST SIGNAL
         # ----------------------------------
 
-        with st.spinner("حساب توقع الجلسة القادمة..."):
+        with st.spinner(
+            "حساب توقع الجلسة القادمة..."
+        ):
 
             signal = latest_signal(
                 dataset,
-                min_train=int(min_train),
+                min_train=int(min_train)
             )
 
         # ----------------------------------
@@ -345,19 +593,35 @@ if run_button:
 
         correlations = calculate_correlations(
             prices,
-            target_name="EGX30",
+            target_name="EGX30"
         )
 
+        # ----------------------------------
+        # SAVE RESULTS
+        # ----------------------------------
+
         st.session_state.analysis_data = {
+
             "prices": prices,
+
             "dataset": dataset,
+
             "quality": quality,
+
             "results": results,
+
             "metrics": metrics,
+
             "signal": signal,
+
             "correlations": correlations,
+
             "download_errors": download_errors,
-            "egx_rows": len(egx30),
+
+            "egx_rows": len(egx_clean),
+
+            "global_rows": len(global_clean),
+
         }
 
     except Exception as e:
@@ -371,7 +635,9 @@ if run_button:
 
 if st.session_state.analysis_error:
 
-    st.error("تعذر إكمال التحليل")
+    st.error(
+        "تعذر إكمال التحليل"
+    )
 
     st.code(
         st.session_state.analysis_error
@@ -387,15 +653,24 @@ data = st.session_state.analysis_data
 if data is not None:
 
     prices = data["prices"]
+
     dataset = data["dataset"]
+
     quality = data["quality"]
+
     results = data["results"]
+
     metrics = data["metrics"]
+
     signal = data["signal"]
+
     correlations = data["correlations"]
+
     download_errors = data["download_errors"]
 
-    st.success("اكتمل تحميل البيانات والتحليل.")
+    st.success(
+        "اكتمل تحميل البيانات والتحليل."
+    )
 
     st.caption(
         "مصدر EGX30: Investing.com CSV | "
@@ -416,7 +691,9 @@ if data is not None:
 
     with tab1:
 
-        st.subheader("توقع اتجاه جلسة EGX القادمة")
+        st.subheader(
+            "توقع اتجاه جلسة EGX القادمة"
+        )
 
         if signal is None:
 
@@ -430,17 +707,17 @@ if data is not None:
 
             c1.metric(
                 "احتمال الصعود",
-                f"{signal['probability_up']:.2%}",
+                f"{signal['probability_up']:.2%}"
             )
 
             c2.metric(
                 "احتمال الهبوط",
-                f"{signal['probability_down']:.2%}",
+                f"{signal['probability_down']:.2%}"
             )
 
             c3.metric(
                 "الإشارة",
-                signal["signal"],
+                signal["signal"]
             )
 
         st.divider()
@@ -449,22 +726,22 @@ if data is not None:
 
         c1.metric(
             "جلسات EGX30",
-            data["egx_rows"],
+            data["egx_rows"]
         )
 
         c2.metric(
             "المؤشرات المتاحة",
-            len(prices.columns),
+            len(prices.columns)
         )
 
         c3.metric(
             "صفوف التحليل",
-            len(dataset),
+            len(dataset)
         )
 
         st.write(
             "آخر تاريخ EGX30:",
-            prices.index.max().date(),
+            prices.index.max().date()
         )
 
     # ======================================
@@ -473,9 +750,11 @@ if data is not None:
 
     with tab2:
 
-        st.subheader("اختبار Walk Forward")
+        st.subheader(
+            "اختبار Walk Forward"
+        )
 
-        if not metrics or results.empty:
+        if metrics is None or results is None or results.empty:
 
             st.warning(
                 "لا توجد نتائج اختبار كافية."
@@ -487,37 +766,40 @@ if data is not None:
 
             c1.metric(
                 "Accuracy",
-                f"{metrics['Accuracy']:.2%}",
+                f"{metrics['Accuracy']:.2%}"
             )
 
             c2.metric(
                 "Balanced Accuracy",
-                f"{metrics['Balanced Accuracy']:.2%}",
+                f"{metrics['Balanced Accuracy']:.2%}"
             )
 
             c3.metric(
                 "Brier Score",
-                f"{metrics['Brier Score']:.4f}",
+                f"{metrics['Brier Score']:.4f}"
             )
 
             c4.metric(
                 "عدد الاختبارات",
-                metrics["Samples"],
+                metrics["Samples"]
             )
 
             st.dataframe(
                 results.tail(100),
                 use_container_width=True,
-                hide_index=True,
+                hide_index=True
             )
 
             st.download_button(
                 "تحميل نتائج الاختبار CSV",
+
                 results.to_csv(
                     index=False
                 ).encode("utf-8-sig"),
+
                 file_name="egx_walk_forward.csv",
-                mime="text/csv",
+
+                mime="text/csv"
             )
 
     # ======================================
@@ -526,17 +808,21 @@ if data is not None:
 
     with tab3:
 
-        st.subheader("ارتباط الأسواق العالمية بـ EGX30")
+        st.subheader(
+            "ارتباط الأسواق العالمية بـ EGX30"
+        )
 
-        if correlations.empty:
+        if correlations is None or correlations.empty:
 
-            st.warning("لا توجد بيانات ارتباط.")
+            st.warning(
+                "لا توجد بيانات ارتباط."
+            )
 
         else:
 
             st.dataframe(
                 correlations.style.format("{:.3f}"),
-                use_container_width=True,
+                use_container_width=True
             )
 
             if 60 in correlations.columns:
@@ -550,16 +836,18 @@ if data is not None:
                     fig = px.bar(
                         x=chart_data.index,
                         y=chart_data.values,
+
                         labels={
                             "x": "المؤشر",
-                            "y": "معامل الارتباط",
+                            "y": "معامل الارتباط"
                         },
-                        title="الارتباط خلال 60 جلسة",
+
+                        title="الارتباط خلال 60 جلسة"
                     )
 
                     st.plotly_chart(
                         fig,
-                        use_container_width=True,
+                        use_container_width=True
                     )
 
         st.info(
@@ -572,29 +860,36 @@ if data is not None:
 
     with tab4:
 
-        st.subheader("جودة البيانات")
+        st.subheader(
+            "جودة البيانات"
+        )
 
         st.dataframe(
             quality,
-            use_container_width=True,
+            use_container_width=True
         )
 
         st.write(
             "عدد أهداف الجلسة التالية المعروفة:",
-            int(dataset["Target"].notna().sum()),
+            int(dataset["Target"].notna().sum())
         )
 
         st.write(
             "عدد صفوف التوقع بدون نتيجة مستقبلية:",
-            int(dataset["Target"].isna().sum()),
+            int(dataset["Target"].isna().sum())
         )
 
-        st.subheader("أخطاء تحميل الأسواق العالمية")
+        st.subheader(
+            "أخطاء تحميل الأسواق العالمية"
+        )
 
         if download_errors:
 
             for name, error in download_errors.items():
-                st.error(f"{name}: {error}")
+
+                st.error(
+                    f"{name}: {error}"
+                )
 
         else:
 
@@ -608,45 +903,52 @@ if data is not None:
 
     with tab5:
 
-        st.subheader("الأسعار التاريخية")
+        st.subheader(
+            "الأسعار التاريخية"
+        )
 
         selected = st.multiselect(
             "اختار المؤشرات",
+
             list(prices.columns),
+
             default=[
                 col for col in [
                     "EGX30",
                     "S&P 500",
                     "VIX",
                     "Gold",
-                    "Brent Oil",
+                    "Brent Oil"
                 ]
                 if col in prices.columns
-            ],
+            ]
         )
 
         if selected:
 
             fig = px.line(
                 prices[selected],
-                title="الأسعار التاريخية",
+                title="الأسعار التاريخية"
             )
 
             st.plotly_chart(
                 fig,
-                use_container_width=True,
+                use_container_width=True
             )
 
         st.dataframe(
             prices.tail(100),
-            use_container_width=True,
+            use_container_width=True
         )
 
         st.download_button(
             "تحميل جدول الأسعار CSV",
+
             prices.to_csv().encode("utf-8-sig"),
+
             file_name="egx_global_prices.csv",
-            mime="text/csv",
+
+            mime="text/csv"
         )
 
 else:
