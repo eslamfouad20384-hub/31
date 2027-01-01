@@ -1,3 +1,4 @@
+
 import numpy as np
 import pandas as pd
 
@@ -13,59 +14,82 @@ from sklearn.metrics import (
 
 
 def prepare_features(prices, target_name="EGX30"):
-    if target_name not in prices.columns:
-        raise ValueError("بيانات EGX30 غير موجودة.")
-
     prices = prices.copy().sort_index()
-    returns = prices.pct_change(fill_method=None)
+    prices = prices.apply(pd.to_numeric, errors="coerce")
+    prices = prices.replace([np.inf, -np.inf], np.nan)
 
+    if target_name not in prices.columns:
+        raise ValueError(
+            f"عمود {target_name} غير موجود. الأعمدة المتاحة: "
+            f"{list(prices.columns)}"
+        )
+
+    prices = prices.dropna(subset=[target_name])
+
+    if len(prices) < 30:
+        raise ValueError(
+            f"بيانات EGX30 غير كافية: {len(prices)} صف فقط."
+        )
+
+    returns = prices.pct_change(fill_method=None)
     features = pd.DataFrame(index=prices.index)
 
-    for col in prices.columns:
-        if col == target_name:
-            continue
-
-        # التغير اليومي للمؤشرات الخارجية
-        features[col] = returns[col]
-
-        # تغير العائد الأمريكي: فرق نقاط مئوية وليس عائداً نسبياً
-        if col == "US 10Y Yield":
-            features[col] = prices[col].diff()
-
-    # ميزات EGX التاريخية
+    # ميزات EGX: بيانات الجلسة الحالية متاحة بعد إغلاقها
     features["EGX_Return_1D"] = returns[target_name]
     features["EGX_Return_5D"] = prices[target_name].pct_change(5)
     features["EGX_Volatility_20D"] = (
         returns[target_name].rolling(20).std()
     )
 
-    # الهدف: اتجاه جلسة EGX التالية
-    target = (returns[target_name].shift(-1) > 0).astype(int)
+    # بيانات الأسواق الخارجية: نستخدم آخر جلسة سابقة فقط
+    for col in prices.columns:
+        if col == target_name:
+            continue
 
-    # لا نستخدم بيانات اليوم العالمي نفسه:
-    # نأخذ آخر قيمة خارجية تاريخها أقدم من تاريخ جلسة EGX.
-    aligned = pd.DataFrame(index=prices.index)
-
-    for col in features.columns:
-        if col.startswith("EGX_"):
-            aligned[col] = features[col]
+        if col == "US 10Y Yield":
+            external_change = prices[col].diff()
         else:
-            source = features[col].dropna()
+            external_change = returns[col]
 
-            if source.empty:
-                aligned[col] = np.nan
-                continue
+        # إزاحة جلسة EGX واحدة لمنع استخدام بيانات نفس التاريخ
+        features[col] = external_change.shift(1)
 
-            aligned[col] = source.reindex(
-                prices.index,
-                method="ffill",
-                tolerance=pd.Timedelta(days=7),
-            )
+    # اتجاه جلسة EGX التالية
+    next_return = returns[target_name].shift(-1)
 
-    dataset = aligned.copy()
+    target = pd.Series(
+        np.where(
+            next_return.notna(),
+            (next_return > 0).astype(float),
+            np.nan,
+        ),
+        index=prices.index,
+        name="Target",
+    )
+
+    dataset = features.copy()
     dataset["Target"] = target
 
-    return dataset.dropna(subset=["Target"])
+    # لا نحذف آخر صف؛ نحتاجه للتوقع القادم
+    dataset = dataset.replace([np.inf, -np.inf], np.nan)
+    dataset = dataset.dropna(
+        subset=[c for c in features.columns if c.startswith("EGX_")],
+        how="any",
+    )
+
+    return dataset
+
+
+def build_model():
+    return Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+        ("classifier", LogisticRegression(
+            max_iter=2000,
+            class_weight="balanced",
+            random_state=42,
+        )),
+    ])
 
 
 def walk_forward_test(dataset, min_train=120):
@@ -75,40 +99,38 @@ def walk_forward_test(dataset, min_train=120):
         col for col in data.columns if col != "Target"
     ]
 
-    X = data[feature_cols]
-    y = data["Target"].astype(int)
-
     predictions = []
     actual = []
     probabilities = []
     dates = []
 
     for i in range(min_train, len(data)):
-        X_train = X.iloc[:i]
-        y_train = y.iloc[:i]
+        # لا نختبر صفاً لا نعرف نتيجته بعد
+        if pd.isna(data["Target"].iloc[i]):
+            continue
 
-        X_test = X.iloc[[i]]
-        y_test = y.iloc[i]
+        train = data.iloc[:i].dropna(subset=["Target"])
+
+        if len(train) < min_train:
+            continue
+
+        X_train = train[feature_cols]
+        y_train = train["Target"].astype(int)
 
         if y_train.nunique() < 2:
             continue
 
-        model = Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scaler", StandardScaler()),
-            ("classifier", LogisticRegression(
-                max_iter=1000,
-                class_weight="balanced",
-            )),
-        ])
+        X_test = data[feature_cols].iloc[[i]]
+        y_test = int(data["Target"].iloc[i])
 
+        model = build_model()
         model.fit(X_train, y_train)
 
         probability = model.predict_proba(X_test)[0, 1]
         prediction = int(probability >= 0.5)
 
         predictions.append(prediction)
-        actual.append(int(y_test))
+        actual.append(y_test)
         probabilities.append(probability)
         dates.append(data.index[i])
 
@@ -136,55 +158,65 @@ def walk_forward_test(dataset, min_train=120):
     return results, metrics
 
 
-def calculate_correlations(prices, target_name="EGX30"):
-    returns = prices.pct_change(fill_method=None)
-
-    external = returns.drop(
-        columns=[target_name], errors="ignore"
-    )
-
-    egx = returns[target_name]
-
-    output = {}
-
-    for window in [20, 60, 120]:
-        output[window] = external.rolling(window).corr(egx).iloc[-1]
-
-    return pd.DataFrame(output)
-
-
 def latest_signal(dataset, min_train=120):
+    data = dataset.copy()
+
     feature_cols = [
-        col for col in dataset.columns if col != "Target"
+        col for col in data.columns if col != "Target"
     ]
 
-    if len(dataset) <= min_train:
+    # آخر صف هو صف التوقع، ولا يدخل ضمن التدريب
+    latest = data.iloc[[-1]]
+    train = data.iloc[:-1].dropna(subset=["Target"])
+
+    if len(train) < min_train:
         return None
 
-    X = dataset[feature_cols]
-    y = dataset["Target"].astype(int)
+    X_train = train[feature_cols]
+    y_train = train["Target"].astype(int)
 
-    if y.iloc[:-1].nunique() < 2:
+    if y_train.nunique() < 2:
         return None
 
-    model = Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
-        ("scaler", StandardScaler()),
-        ("classifier", LogisticRegression(
-            max_iter=1000,
-            class_weight="balanced",
-        )),
-    ])
+    model = build_model()
+    model.fit(X_train, y_train)
 
-    # آخر صف لا يدخل التدريب لأنه يمثل أحدث جلسة متاحة
-    model.fit(X.iloc[:-1], y.iloc[:-1])
+    probability = model.predict_proba(
+        latest[feature_cols]
+    )[0, 1]
 
-    probability = model.predict_proba(X.iloc[[-1]])[0, 1]
+    if probability >= 0.55:
+        signal = "إيجابي"
+    elif probability <= 0.45:
+        signal = "سلبي"
+    else:
+        signal = "محايد"
 
     return {
         "probability_up": float(probability),
         "probability_down": float(1 - probability),
-        "signal": "إيجابي" if probability >= 0.55
-                  else "سلبي" if probability <= 0.45
-                  else "محايد",
+        "signal": signal,
     }
+
+
+def calculate_correlations(prices, target_name="EGX30"):
+    returns = prices.pct_change(fill_method=None)
+
+    if target_name not in returns.columns:
+        return pd.DataFrame()
+
+    external = returns.drop(
+        columns=[target_name],
+        errors="ignore",
+    )
+
+    egx = returns[target_name]
+    output = {}
+
+    for window in [20, 60, 120]:
+        output[window] = external.rolling(
+            window,
+            min_periods=window,
+        ).corr(egx).iloc[-1]
+
+    return pd.DataFrame(output)
